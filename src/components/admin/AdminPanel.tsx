@@ -193,8 +193,35 @@ export function AdminPanel({
     setSigningIn(true);
     try {
       await signInWithPopup(auth, googleProvider);
-    } catch {
-      setAuthError('Google sign-in was cancelled or blocked. Please allow popups and try again.');
+    } catch (error) {
+      const code =
+        typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code?: unknown }).code || '')
+          : '';
+      const host = window.location.hostname;
+      if (code === 'auth/unauthorized-domain') {
+        setAuthError(
+          `Domain "${host}" is not authorized in Firebase Auth. Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains.`,
+        );
+      } else if (code === 'auth/popup-blocked') {
+        setAuthError(
+          'Your browser blocked the Google sign-in popup. Allow popups for this site and try again.',
+        );
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setAuthError('Sign-in popup was closed before completing login. Please try again.');
+      } else if (code === 'auth/operation-not-allowed') {
+        setAuthError(
+          'Google sign-in provider is disabled in Firebase Console. Enable Google under Authentication → Sign-in method.',
+        );
+      } else if (code === 'auth/network-request-failed') {
+        setAuthError('Network error while connecting to Google sign-in. Check your internet connection.');
+      } else {
+        setAuthError(
+          code
+            ? `Google sign-in failed (${code}). Please try again.`
+            : 'Google sign-in failed. Please allow popups and try again.',
+        );
+      }
     } finally {
       setSigningIn(false);
     }
