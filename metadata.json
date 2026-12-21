@@ -1,0 +1,6 @@
+{
+  "name": "Premium Fruits BD",
+  "description": "Orchard-fresh seasonal fruits, premium dates, date jaggery, and curated combo boxes delivered nationwide across Bangladesh with an integrated /admin management panel.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
