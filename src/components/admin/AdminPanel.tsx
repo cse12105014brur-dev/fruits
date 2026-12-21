@@ -1,13 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   User,
+  createUserWithEmailAndPassword,
   onAuthStateChanged,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
 } from 'firebase/auth';
 import {
   ArrowLeft,
   Briefcase,
+  Eye,
+  EyeOff,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -99,7 +105,13 @@ export function AdminPanel({
   const [user, setUser] = useState<User | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const [authError, setAuthError] = useState('');
+  const [authNotice, setAuthNotice] = useState('');
   const [signingIn, setSigningIn] = useState(false);
+  const [authMode, setAuthMode] = useState<'signin' | 'setup'>('signin');
+  const [emailInput, setEmailInput] = useState<string>(OWNER_ADMIN_EMAIL);
+  const [passwordInput, setPasswordInput] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [verifying, setVerifying] = useState(false);
 
   const [section, setSection] = useState<AdminSection>('overview');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -224,6 +236,143 @@ export function AdminPanel({
       }
     } finally {
       setSigningIn(false);
+    }
+  }
+
+  function mapEmailAuthError(error: unknown): string {
+    const code =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code?: unknown }).code || '')
+        : '';
+    if (code === 'auth/operation-not-allowed') {
+      return 'Email/Password sign-in is disabled in Firebase Console. Enable it under Authentication → Sign-in method → Email/Password.';
+    }
+    if (code === 'auth/invalid-credential' || code === 'auth/wrong-password') {
+      return 'Incorrect email or password. If you have not created a password yet, switch to "Set Password".';
+    }
+    if (code === 'auth/user-not-found') {
+      return 'No password account found for this email. Switch to "Set Password" to create it.';
+    }
+    if (code === 'auth/email-already-in-use') {
+      return 'An account already exists with this email. Switch to "Sign In" or click "Forgot Password".';
+    }
+    if (code === 'auth/weak-password') {
+      return 'Password must be at least 6 characters long.';
+    }
+    if (code === 'auth/invalid-email') {
+      return 'Please enter a valid email address.';
+    }
+    if (code === 'auth/too-many-requests') {
+      return 'Too many failed attempts. Please wait a moment and try again.';
+    }
+    if (code === 'auth/unauthorized-domain') {
+      return `Domain "${window.location.hostname}" is not authorized in Firebase Console → Authentication → Settings → Authorized domains.`;
+    }
+    if (code === 'auth/network-request-failed') {
+      return 'Network error while connecting to Firebase Auth. Check your internet connection.';
+    }
+    return code ? `Authentication failed (${code}).` : 'Authentication failed. Please try again.';
+  }
+
+  async function handleEmailPasswordSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setAuthError('');
+    setAuthNotice('');
+    const cleanEmail = emailInput.trim();
+    if (!cleanEmail || !passwordInput) {
+      setAuthError('Please enter both your email and password.');
+      return;
+    }
+    setSigningIn(true);
+    try {
+      if (authMode === 'setup') {
+        if (passwordInput.length < 6) {
+          setAuthError('Password must be at least 6 characters long.');
+          setSigningIn(false);
+          return;
+        }
+        const cred = await createUserWithEmailAndPassword(auth, cleanEmail, passwordInput);
+        if (!cred.user.emailVerified) {
+          try {
+            await sendEmailVerification(cred.user);
+            setAuthNotice(
+              `Verification email sent to ${cleanEmail}. Open the link in your inbox, then click "I've Verified".`,
+            );
+          } catch {
+            setAuthNotice('Account created. Click "Send Verification Email" below to verify your address.');
+          }
+        }
+        setPasswordInput('');
+      } else {
+        await signInWithEmailAndPassword(auth, cleanEmail, passwordInput);
+        setPasswordInput('');
+      }
+    } catch (error) {
+      setAuthError(mapEmailAuthError(error));
+    } finally {
+      setSigningIn(false);
+    }
+  }
+
+  async function handlePasswordReset() {
+    setAuthError('');
+    setAuthNotice('');
+    const cleanEmail = emailInput.trim();
+    if (!cleanEmail) {
+      setAuthError('Enter your email address above first.');
+      return;
+    }
+    setSigningIn(true);
+    try {
+      await sendPasswordResetEmail(auth, cleanEmail);
+      setAuthNotice(`Password reset link sent to ${cleanEmail}. Check your inbox or spam folder.`);
+    } catch (error) {
+      setAuthError(mapEmailAuthError(error));
+    } finally {
+      setSigningIn(false);
+    }
+  }
+
+  async function handleResendVerification() {
+    if (!user) return;
+    setAuthError('');
+    setAuthNotice('');
+    setVerifying(true);
+    try {
+      await sendEmailVerification(user);
+      setAuthNotice(`Verification email sent to ${user.email}. Check your inbox and spam folder.`);
+    } catch (error) {
+      setAuthError(mapEmailAuthError(error));
+    } finally {
+      setVerifying(false);
+    }
+  }
+
+  async function handleCheckVerified() {
+    if (!user) return;
+    setAuthError('');
+    setAuthNotice('');
+    setVerifying(true);
+    try {
+      await user.reload();
+      const refreshed = auth.currentUser;
+      if (refreshed) {
+        await refreshed.getIdToken(true);
+        setUser(refreshed);
+        const ok = await checkIsAdminUser(
+          refreshed.uid,
+          refreshed.email,
+          refreshed.emailVerified,
+        );
+        setIsAdmin(ok);
+        if (!refreshed.emailVerified) {
+          setAuthError('Email is still not verified yet. Please click the link inside your inbox first.');
+        }
+      }
+    } catch (error) {
+      setAuthError(mapEmailAuthError(error));
+    } finally {
+      setVerifying(false);
     }
   }
 
@@ -401,38 +550,190 @@ export function AdminPanel({
     );
   }
 
-  // Unauthenticated / Unauthorized Gate
+  // Unauthenticated / Unverified / Unauthorized Gate
   if (!user || !isAdmin) {
+    const needsVerification = Boolean(user && !user.emailVerified);
     return (
       <div className="min-h-screen bg-[#F4F5F2] flex items-center justify-center p-6">
         <div className="w-full max-w-md bg-white border border-[#E2E4DE] p-8">
           <p className="text-xs font-medium text-[#1B4332] mb-2">Premium Fruits · /admin</p>
           <h1 className="font-display text-2xl font-semibold text-[#181A18]">
-            {user ? 'Admin Access Required' : 'Store Admin Sign In'}
+            {needsVerification
+              ? 'Verify Your Admin Email'
+              : user
+                ? 'Admin Access Required'
+                : 'Store Admin Sign In'}
           </h1>
           <p className="text-sm text-[#5F6560] mt-2 leading-relaxed">
-            {user
-              ? `Signed in as ${user.email}, which is not authorized for this admin console.`
-              : 'Sign in with your verified Google admin account to manage products, orders, and store settings.'}
+            {needsVerification
+              ? `You are signed in as ${user?.email}. Verify your email link to unlock full database permissions.`
+              : user
+                ? `Signed in as ${user.email}, which is not authorized for this admin console.`
+                : 'Sign in with your admin email and password to manage products, orders, and store settings.'}
           </p>
 
           {authError ? (
-            <p className="mt-4 text-xs text-red-700 bg-red-50 border border-red-200 p-3">
+            <p className="mt-4 text-xs text-red-700 bg-red-50 border border-red-200 p-3 leading-relaxed">
               {authError}
             </p>
           ) : null}
 
-          <div className="mt-6 space-y-3">
-            {!user ? (
+          {authNotice ? (
+            <p className="mt-4 text-xs text-[#1B4332] bg-[#E8F3EC] border border-[#B7D7C5] p-3 leading-relaxed">
+              {authNotice}
+            </p>
+          ) : null}
+
+          {!user ? (
+            <div className="mt-6">
+              <div className="grid grid-cols-2 p-1 bg-[#F4F5F2] border border-[#E2E4DE] mb-5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode('signin');
+                    setAuthError('');
+                    setAuthNotice('');
+                  }}
+                  className={`h-9 text-xs font-medium transition-colors cursor-pointer ${
+                    authMode === 'signin'
+                      ? 'bg-white text-[#181A18] border border-[#E2E4DE]'
+                      : 'text-[#5F6560] hover:text-[#181A18]'
+                  }`}
+                >
+                  Sign In
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode('setup');
+                    setAuthError('');
+                    setAuthNotice('');
+                  }}
+                  className={`h-9 text-xs font-medium transition-colors cursor-pointer ${
+                    authMode === 'setup'
+                      ? 'bg-white text-[#181A18] border border-[#E2E4DE]'
+                      : 'text-[#5F6560] hover:text-[#181A18]'
+                  }`}
+                >
+                  Set Password
+                </button>
+              </div>
+
+              <form onSubmit={handleEmailPasswordSubmit} className="space-y-4">
+                <div>
+                  <label htmlFor="admin-email" className="block text-xs font-medium text-[#474D47] mb-1.5">
+                    Admin Email
+                  </label>
+                  <input
+                    id="admin-email"
+                    type="email"
+                    autoComplete="email"
+                    required
+                    value={emailInput}
+                    onChange={(e) => setEmailInput(e.target.value)}
+                    placeholder="cse12105014brur@gmail.com"
+                    className="w-full h-11 px-3.5 text-sm border border-[#D4D7D0] bg-white focus:border-[#1B4332] outline-none"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label htmlFor="admin-password" className="text-xs font-medium text-[#474D47]">
+                      {authMode === 'setup' ? 'Create Password (min 6 chars)' : 'Password'}
+                    </label>
+                    {authMode === 'signin' ? (
+                      <button
+                        type="button"
+                        onClick={handlePasswordReset}
+                        disabled={signingIn}
+                        className="text-xs font-medium text-[#1B4332] hover:underline cursor-pointer"
+                      >
+                        Forgot password?
+                      </button>
+                    ) : null}
+                  </div>
+                  <div className="relative">
+                    <input
+                      id="admin-password"
+                      type={showPassword ? 'text' : 'password'}
+                      autoComplete={authMode === 'setup' ? 'new-password' : 'current-password'}
+                      required
+                      minLength={6}
+                      value={passwordInput}
+                      onChange={(e) => setPasswordInput(e.target.value)}
+                      placeholder={authMode === 'setup' ? 'Choose a strong password' : 'Enter your password'}
+                      className="w-full h-11 pl-3.5 pr-10 text-sm border border-[#D4D7D0] bg-white focus:border-[#1B4332] outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#5F6560] hover:text-[#181A18] cursor-pointer"
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={signingIn}
+                  className="w-full h-11 text-sm font-medium text-white bg-[#1B4332] hover:bg-[#143326] disabled:opacity-60 transition-colors cursor-pointer"
+                >
+                  {signingIn
+                    ? authMode === 'setup'
+                      ? 'Creating Admin Account...'
+                      : 'Signing In...'
+                    : authMode === 'setup'
+                      ? 'Create Password & Verify'
+                      : 'Sign In to Admin Panel'}
+                </button>
+              </form>
+
+              <div className="relative my-5">
+                <div className="border-t border-[#E2E4DE]" />
+                <span className="absolute left-1/2 -translate-x-1/2 -top-2.5 bg-white px-3 text-xs text-[#5F6560]">
+                  or
+                </span>
+              </div>
+
               <button
                 type="button"
                 onClick={handleGoogleSignIn}
                 disabled={signingIn}
+                className="w-full h-10 text-xs font-medium text-[#181A18] bg-white border border-[#D4D7D0] hover:bg-[#F4F5F2] disabled:opacity-60 transition-colors cursor-pointer"
+              >
+                Continue with Google
+              </button>
+            </div>
+          ) : needsVerification ? (
+            <div className="mt-6 space-y-3">
+              <button
+                type="button"
+                onClick={handleCheckVerified}
+                disabled={verifying}
                 className="w-full h-11 text-sm font-medium text-white bg-[#1B4332] hover:bg-[#143326] disabled:opacity-60 transition-colors cursor-pointer"
               >
-                {signingIn ? 'Opening Google Sign-In...' : 'Continue with Google'}
+                {verifying ? 'Checking...' : "I've Verified — Enter Admin Panel"}
               </button>
-            ) : (
+              <button
+                type="button"
+                onClick={handleResendVerification}
+                disabled={verifying}
+                className="w-full h-10 text-xs font-medium text-[#1B4332] border border-[#1B4332] hover:bg-[#F2F7F4] disabled:opacity-60 transition-colors cursor-pointer"
+              >
+                Send Verification Email Again
+              </button>
+              <button
+                type="button"
+                onClick={() => signOut(auth)}
+                className="w-full h-10 text-xs font-medium text-[#5F6560] hover:text-[#181A18] cursor-pointer"
+              >
+                Sign Out
+              </button>
+            </div>
+          ) : (
+            <div className="mt-6 space-y-3">
               <button
                 type="button"
                 onClick={() => signOut(auth)}
@@ -440,17 +741,17 @@ export function AdminPanel({
               >
                 Sign Out & Switch Account
               </button>
-            )}
+            </div>
+          )}
 
-            <button
-              type="button"
-              onClick={onNavigateHome}
-              className="w-full h-11 inline-flex items-center justify-center gap-2 text-sm font-medium text-[#181A18] border border-[#D4D7D0] hover:bg-[#F4F5F2] transition-colors cursor-pointer"
-            >
-              <ArrowLeft className="w-4 h-4" />
-              <span>Back to Storefront</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={onNavigateHome}
+            className="mt-3 w-full h-10 inline-flex items-center justify-center gap-2 text-xs font-medium text-[#5F6560] hover:text-[#181A18] transition-colors cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Back to Storefront</span>
+          </button>
         </div>
       </div>
     );
